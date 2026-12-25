@@ -3,15 +3,12 @@ import UIKit
 
 /// 触觉反馈：滑过判定线轻震一下，判定成功中震，弹回轻震
 enum Haptics {
-    static func tick() {
-        let g = UISelectionFeedbackGenerator()
-        g.prepare()
-        g.selectionChanged()
-    }
+    private static let selection = UISelectionFeedbackGenerator()
+    private static let light = UIImpactFeedbackGenerator(style: .light)
+    private static let medium = UIImpactFeedbackGenerator(style: .medium)
+    static func tick() { selection.selectionChanged() }
     static func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
-        let g = UIImpactFeedbackGenerator(style: style)
-        g.prepare()
-        g.impactOccurred()
+        (style == .medium ? medium : light).impactOccurred()
     }
 }
 
@@ -44,7 +41,7 @@ struct StudyView: View {
     @State private var cardOpacity: Double = 1
     @State private var cardScale: CGFloat = 1
     @State private var flying = false
-    @State private var hapticZone = 0   // 0 未过线，1 右，-1 左，2 下
+    @State private var stampGrade: Store.Grade? = nil
 
     var current: Word? { index < queue.count ? queue[index] : nil }
 
@@ -59,15 +56,11 @@ struct StudyView: View {
                     card(word)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .offset(dragOffset)
-                        .rotationEffect(.degrees(Double(dragOffset.width) / 16))
+                        .rotationEffect(.degrees(Double(dragOffset.width) / 20))
                         .opacity(cardOpacity)
-                        .scaleEffect(cardScale * (1 + min(abs(dragOffset.width), 180) / 180 * 0.025))
-                        .shadow(color: .black.opacity(0.35),
-                                radius: 18 + min(abs(dragOffset.width), 200) / 200 * 22,
-                                y: 10 + min(abs(dragOffset.width), 200) / 200 * 14)
-                        .gesture(swipeGesture(word))
+                        .scaleEffect(cardScale)
                     if spellingMode { spellingArea(word) }
-                    swipeHints
+                    gradeButtons(word)
                 }
             }
             .padding(.horizontal, 16)
@@ -89,7 +82,7 @@ struct StudyView: View {
 
     private var header: some View {
         VStack(spacing: 6) {
-            ProgressView(value: Double(min(index, queue.count)), total: Double(max(queue.count, 1)))
+            ProgressView(value: Double(min(index, queue.count)), total: Double(max(queue.count, 1))).tint(.teal)
             HStack {
                 Text("今日已学 \(store.todayDone) / 目标 \(store.dailyGoal)")
                 Spacer()
@@ -173,25 +166,17 @@ struct StudyView: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(24)
-        .glassCard(cornerRadius: 32)
+        .padding(20)
+        .glassCard(cornerRadius: 24)
         .overlay(alignment: .topLeading) {
-            if dragOffset.width > 30 {
-                stamp("认识", .green)
-                    .opacity(min(1, Double(dragOffset.width - 30) / 60))
-            }
+            if stampGrade == .known { stamp("认识", .green) }
         }
         .overlay(alignment: .topTrailing) {
-            if dragOffset.width < -30 {
-                stamp("不认识", .red)
-                    .opacity(min(1, Double(-dragOffset.width - 30) / 60))
-            }
+            if stampGrade == .unknown { stamp("不认识", .red) }
         }
         .overlay(alignment: .bottom) {
-            if dragOffset.height > 40 && abs(dragOffset.width) < 60 {
-                stamp("模糊", .orange)
-                    .opacity(min(1, Double(dragOffset.height - 40) / 60))
-                    .padding(.bottom, 20)
+            if stampGrade == .fuzzy {
+                stamp("模糊", .orange).padding(.bottom, 20)
             }
         }
         .onTapGesture {
@@ -231,61 +216,48 @@ struct StudyView: View {
         }
     }
 
-    /// 橡皮筋阻尼：超过判定线后越拉越费劲，手指能感到“拉满了”
-    private func resisted(_ t: CGSize) -> CGSize {
-        func damp(_ v: CGFloat, limit: CGFloat = 110) -> CGFloat {
-            let a = abs(v)
-            guard a > limit else { return v }
-            return (v > 0 ? 1 : -1) * (limit + (a - limit) * 0.45)
+    /// 点按判定：不认识 / 模糊 / 认识，三个大按钮拇指可达
+    private func gradeButtons(_ word: Word) -> some View {
+        HStack(spacing: 12) {
+            gradeButton("不认识", icon: "xmark", color: .red) {
+                tapGrade(word, .unknown, to: CGSize(width: -780, height: 40))
+            }
+            gradeButton("模糊", icon: "questionmark", color: .orange) {
+                tapGrade(word, .fuzzy, to: CGSize(width: 0, height: 880))
+            }
+            gradeButton("认识", icon: "checkmark", color: .green) {
+                tapGrade(word, .known, to: CGSize(width: 780, height: 40))
+            }
         }
-        return CGSize(width: damp(t.width), height: damp(t.height))
+        .disabled(flying)
+        .opacity(flying ? 0.5 : 1)
     }
 
-    private func swipeGesture(_ word: Word) -> some Gesture {
-        DragGesture(minimumDistance: 8)
-            .onChanged { value in
-                guard !flying else { return }
-                dragOffset = resisted(value.translation)
-                // 滑过判定线的瞬间轻震一下，像卡扣“咔”地到位
-                let dx = value.translation.width
-                let dy = value.translation.height
-                let zone = dx > 90 ? 1 : (dx < -90 ? -1 : (dy > 90 ? 2 : 0))
-                if zone != 0 && zone != hapticZone {
-                    Haptics.tick()
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.45)) {
-                        cardScale = 1.035
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) {
-                            if !flying { cardScale = 1 }
-                        }
-                    }
-                }
-                hapticZone = zone
+    private func gradeButton(_ title: String, icon: String, color: Color,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.title3.bold())
+                Text(title).font(.headline)
             }
-            .onEnded { value in
-                guard !flying else { return }
-                hapticZone = 0
-                let dx = value.translation.width
-                let dy = value.translation.height
-                // 甩动判定：快速轻甩（预测落点远超当前位置）也算数，不必拖满 90 点
-                let flickX = value.predictedEndTranslation.width - dx
-                let flickY = value.predictedEndTranslation.height - dy
-                if dx > 90 || (dx > 40 && flickX > 220) {
-                    flyOut(word, .known, to: CGSize(width: 780, height: dy * 1.3))
-                } else if dx < -90 || (dx < -40 && flickX < -220) {
-                    flyOut(word, .unknown, to: CGSize(width: -780, height: dy * 1.3))
-                } else if dy > 90 || (dy > 40 && flickY > 260) {
-                    flyOut(word, .fuzzy, to: CGSize(width: dx * 0.6, height: 880))
-                } else {
-                    // 没过线：低阻尼弹簧弹回，带过冲晃动，像松开橡皮筋
-                    Haptics.impact(.light)
-                    withAnimation(.spring(response: 0.46, dampingFraction: 0.52)) {
-                        dragOffset = .zero
-                        cardScale = 1
-                    }
-                }
-            }
+            .foregroundStyle(color)
+            .frame(maxWidth: .infinity)
+            .frame(height: 64)
+            .background(color.opacity(0.14),
+                        in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(color.opacity(0.45), lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(PressScaleStyle())
+    }
+
+    private func tapGrade(_ word: Word, _ grade: Store.Grade, to target: CGSize) {
+        guard !flying else { return }
+        stampGrade = grade
+        flyOut(word, grade, to: target)
     }
 
     /// 卡片飞出动画：先滑出屏幕并淡出，再切下一张并带入场缩放
@@ -302,6 +274,7 @@ struct StudyView: View {
             cardOpacity = 0
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            stampGrade = nil
             advance(word, grade)
             // 下一张从下方略小处弹入，低阻尼过冲一下再稳住
             dragOffset = CGSize(width: 0, height: 42)
@@ -315,15 +288,6 @@ struct StudyView: View {
             flying = false
             pronounceCurrent(delay: 0.18)
         }
-    }
-
-    private var swipeHints: some View {
-        HStack(spacing: 24) {
-            Label("左滑 不认识", systemImage: "arrow.left").foregroundStyle(.red)
-            Label("下滑 模糊", systemImage: "arrow.down").foregroundStyle(.orange)
-            Label("右滑 认识", systemImage: "arrow.right").foregroundStyle(.green)
-        }
-        .font(.footnote)
     }
 
     private var doneView: some View {
@@ -547,7 +511,7 @@ struct MeView: View {
                     Button("重置学习进度", role: .destructive) { showReset = true }
                 }
                 Section {
-                    Text("复习排期按艾宾浩斯遗忘曲线并自适应：认识后间隔 1、2、4、7、15、30 天；每个词有记忆强度系数，忘得越多系数越低、间隔越短、出现越频繁，队列里也排越前；模糊 4 小时后且本组隔 8 张再现；不认识 10 分钟后且本组隔 3 张再现。词库数据来自开源词典 ECDICT。")
+                    Text("复习排期按艾宾浩斯遗忘曲线并自适应：认识后间隔 1、2、4、7、15、30 天；每个词有记忆强度系数，忘得越多系数越低、间隔越短、出现越频繁，队列里也排越前；模糊 4 小时后且本组隔 8 张再现；不认识 10 分钟后且本组隔 3 张再现。词库数据来自开源词典 ECDICT（MIT），例句来自 Princeton WordNet 3.0 与 Tatoeba（CC BY 2.0 FR / CC0 1.0），词根词缀为规则启发式拆解，仅作记忆辅助、非权威词源。完整许可见仓库 LICENSES 与 DATA_SOURCES.md。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -570,16 +534,27 @@ struct GlassBackground: View {
     }
 }
 
+/// 按下时轻微缩小+变暗，松手弹簧回弹，给点按一个物理反馈
+struct PressScaleStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .opacity(configuration.isPressed ? 0.75 : 1)
+            .animation(.spring(response: 0.28, dampingFraction: 0.55),
+                       value: configuration.isPressed)
+    }
+}
+
 extension View {
     /// 液态玻璃卡片：iOS 26 用系统 Liquid Glass（带折射和高光），旧系统回退毛玻璃材质
     @ViewBuilder
-    func glassCard(cornerRadius: CGFloat = 32) -> some View {
+    func glassCard(cornerRadius: CGFloat = 24) -> some View {
         if #available(iOS 26.0, *) {
             // 不再叠加描边：系统液态玻璃自带柔和的边缘高光，硬描边会显生硬
             self
-                .glassEffect(.regular.tint(.white.opacity(0.04)).interactive(),
+                .glassEffect(.regular.tint(.white.opacity(0.04)),
                              in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                .shadow(color: .black.opacity(0.25), radius: 24, y: 10)
+                .shadow(color: .black.opacity(0.25), radius: 14, y: 6)
         } else {
             self
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -587,7 +562,7 @@ extension View {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .stroke(.white.opacity(0.10), lineWidth: 0.5)
                 )
-                .shadow(color: .black.opacity(0.25), radius: 24, y: 10)
+                .shadow(color: .black.opacity(0.25), radius: 14, y: 6)
         }
     }
 }
