@@ -1,4 +1,19 @@
 import SwiftUI
+import UIKit
+
+/// 触觉反馈：滑过判定线轻震一下，判定成功中震，弹回轻震
+enum Haptics {
+    static func tick() {
+        let g = UISelectionFeedbackGenerator()
+        g.prepare()
+        g.selectionChanged()
+    }
+    static func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
+        let g = UIImpactFeedbackGenerator(style: style)
+        g.prepare()
+        g.impactOccurred()
+    }
+}
 
 struct ContentView: View {
     var body: some View {
@@ -26,32 +41,48 @@ struct StudyView: View {
     @State private var spellingResult: Bool? = nil
     @State private var finished = false
     @State private var dragOffset: CGSize = .zero
+    @State private var cardOpacity: Double = 1
+    @State private var cardScale: CGFloat = 1
+    @State private var flying = false
+    @State private var hapticZone = 0   // 0 未过线，1 右，-1 左，2 下
 
     var current: Word? { index < queue.count ? queue[index] : nil }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
+            VStack(spacing: 12) {
                 header
                 if finished || current == nil {
                     doneView
+                    Spacer()
                 } else if let word = current {
                     card(word)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .offset(dragOffset)
-                        .rotationEffect(.degrees(Double(dragOffset.width) / 18))
+                        .rotationEffect(.degrees(Double(dragOffset.width) / 16))
+                        .opacity(cardOpacity)
+                        .scaleEffect(cardScale * (1 + min(abs(dragOffset.width), 180) / 180 * 0.025))
+                        .shadow(color: .black.opacity(0.35),
+                                radius: 18 + min(abs(dragOffset.width), 200) / 200 * 22,
+                                y: 10 + min(abs(dragOffset.width), 200) / 200 * 14)
                         .gesture(swipeGesture(word))
                     if spellingMode { spellingArea(word) }
                     swipeHints
                 }
-                Spacer()
             }
-            .padding()
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 8)
             .background(GlassBackground())
             .navigationTitle(store.currentLibrary.name)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 Toggle("拼写", isOn: $spellingMode).toggleStyle(.button)
             }
-            .onAppear { if queue.isEmpty && !finished { restart() } }
+            .onAppear {
+                if queue.isEmpty && !finished { restart() }
+                pronounceCurrent(delay: 0.4)
+            }
             .onChange(of: store.currentLibraryID) { _ in restart() }
         }
     }
@@ -69,83 +100,113 @@ struct StudyView: View {
     }
 
     private func card(_ word: Word) -> some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 18) {
             HStack {
                 Spacer()
                 Button {
                     store.toggleFavorite(word)
                 } label: {
                     Image(systemName: store.isFavorite(word) ? "star.fill" : "star")
-                        .foregroundStyle(.orange).font(.title3)
+                        .foregroundStyle(.orange).font(.title2)
                 }
             }
+            Spacer(minLength: 0)
             if spellingMode && !revealed {
-                Text(word.t).font(.title3).multilineTextAlignment(.center)
+                Text(word.t).font(.title2).multilineTextAlignment(.center)
+                    .minimumScaleFactor(0.7)
                 if !word.p.isEmpty {
-                    Text("/\(word.p)/").foregroundStyle(.secondary)
+                    Text("/\(word.p)/").font(.title3).foregroundStyle(.secondary)
                 }
             } else {
-                Text(word.w).font(.system(size: 44, weight: .bold)).multilineTextAlignment(.center)
+                Text(word.w)
+                    .font(.system(size: 58, weight: .bold))
+                    .multilineTextAlignment(.center)
+                    .minimumScaleFactor(0.55)
+                    .lineLimit(2)
                 if !word.p.isEmpty {
-                    Text("/\(word.p)/").foregroundStyle(.secondary)
+                    Text("/\(word.p)/").font(.title3).foregroundStyle(.secondary)
                 }
                 Button {
                     Speaker.shared.speak(word.w)
                 } label: {
                     Label("发音", systemImage: "speaker.wave.2.fill")
+                        .font(.headline)
+                        .padding(.horizontal, 18).padding(.vertical, 8)
                 }
+                .buttonStyle(.bordered)
                 if revealed {
                     Divider().opacity(0.25)
-                    Text(word.t).font(.title3).multilineTextAlignment(.center)
+                    Text(word.t).font(.title2).multilineTextAlignment(.center)
+                        .minimumScaleFactor(0.65)
                     if !word.r.isEmpty {
                         Label(word.r, systemImage: "puzzlepiece.extension")
                             .font(.subheadline).foregroundStyle(.teal)
                             .multilineTextAlignment(.center)
+                            .minimumScaleFactor(0.7)
                     }
                     if !word.e.isEmpty {
-                        VStack(spacing: 6) {
-                            Text(word.e).font(.body).italic()
-                                .foregroundStyle(.secondary)
+                        VStack(spacing: 8) {
+                            Text("例句").font(.caption.bold()).foregroundStyle(.teal)
+                            Text(word.e)
+                                .font(.system(size: 20)).italic()
+                                .foregroundStyle(.primary.opacity(0.85))
                                 .multilineTextAlignment(.center)
+                                .minimumScaleFactor(0.7)
                             Button {
                                 Speaker.shared.speak(word.e)
                             } label: {
                                 Label("读例句", systemImage: "speaker.wave.2")
-                                    .font(.footnote)
+                                    .font(.subheadline)
                             }
+                            .buttonStyle(.bordered)
                         }
+                        .padding(.top, 4)
                     }
                 } else {
-                    Button("显示释义") { revealed = true }
-                        .buttonStyle(.bordered)
+                    Button("显示释义") {
+                        withAnimation(.easeInOut(duration: 0.25)) { revealed = true }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                 }
             }
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(24)
         .glassCard(cornerRadius: 32)
         .overlay(alignment: .topLeading) {
-            if dragOffset.width > 40 {
-                Text("认识").font(.title2.bold()).foregroundStyle(.green)
-                    .padding(8).overlay(RoundedRectangle(cornerRadius: 8).stroke(.green, lineWidth: 2))
-                    .padding(16)
+            if dragOffset.width > 30 {
+                stamp("认识", .green)
+                    .opacity(min(1, Double(dragOffset.width - 30) / 60))
             }
         }
         .overlay(alignment: .topTrailing) {
-            if dragOffset.width < -40 {
-                Text("不认识").font(.title2.bold()).foregroundStyle(.red)
-                    .padding(8).overlay(RoundedRectangle(cornerRadius: 8).stroke(.red, lineWidth: 2))
-                    .padding(16)
+            if dragOffset.width < -30 {
+                stamp("不认识", .red)
+                    .opacity(min(1, Double(-dragOffset.width - 30) / 60))
             }
         }
         .overlay(alignment: .bottom) {
-            if dragOffset.height > 50 {
-                Text("模糊").font(.title2.bold()).foregroundStyle(.orange)
-                    .padding(8).overlay(RoundedRectangle(cornerRadius: 8).stroke(.orange, lineWidth: 2))
-                    .padding(16)
+            if dragOffset.height > 40 && abs(dragOffset.width) < 60 {
+                stamp("模糊", .orange)
+                    .opacity(min(1, Double(dragOffset.height - 40) / 60))
+                    .padding(.bottom, 20)
             }
         }
-        .onTapGesture { if !spellingMode { revealed = true } }
+        .onTapGesture {
+            if !spellingMode && !revealed {
+                withAnimation(.easeInOut(duration: 0.25)) { revealed = true }
+            }
+        }
+    }
+
+    private func stamp(_ text: String, _ color: Color) -> some View {
+        Text(text).font(.title.bold()).foregroundStyle(color)
+            .padding(.horizontal, 14).padding(.vertical, 6)
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(color, lineWidth: 3))
+            .rotationEffect(.degrees(-8))
+            .padding(22)
     }
 
     private func spellingArea(_ word: Word) -> some View {
@@ -158,7 +219,7 @@ struct StudyView: View {
                 Button("检查") {
                     let ok = spellingInput.trimmingCharacters(in: .whitespaces).lowercased() == word.w.lowercased()
                     spellingResult = ok
-                    revealed = true
+                    withAnimation { revealed = true }
                     if ok { Speaker.shared.speak(word.w) }
                 }
                 .buttonStyle(.borderedProminent)
@@ -170,21 +231,90 @@ struct StudyView: View {
         }
     }
 
+    /// 橡皮筋阻尼：超过判定线后越拉越费劲，手指能感到“拉满了”
+    private func resisted(_ t: CGSize) -> CGSize {
+        func damp(_ v: CGFloat, limit: CGFloat = 110) -> CGFloat {
+            let a = abs(v)
+            guard a > limit else { return v }
+            return (v > 0 ? 1 : -1) * (limit + (a - limit) * 0.45)
+        }
+        return CGSize(width: damp(t.width), height: damp(t.height))
+    }
+
     private func swipeGesture(_ word: Word) -> some Gesture {
-        DragGesture()
-            .onChanged { value in dragOffset = value.translation }
-            .onEnded { value in
+        DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                guard !flying else { return }
+                dragOffset = resisted(value.translation)
+                // 滑过判定线的瞬间轻震一下，像卡扣“咔”地到位
                 let dx = value.translation.width
                 let dy = value.translation.height
-                dragOffset = .zero
-                if dx > 90 {
-                    advance(word, .known)
-                } else if dx < -90 {
-                    advance(word, .unknown)
-                } else if dy > 90 {
-                    advance(word, .fuzzy)
+                let zone = dx > 90 ? 1 : (dx < -90 ? -1 : (dy > 90 ? 2 : 0))
+                if zone != 0 && zone != hapticZone {
+                    Haptics.tick()
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.45)) {
+                        cardScale = 1.035
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) {
+                            if !flying { cardScale = 1 }
+                        }
+                    }
+                }
+                hapticZone = zone
+            }
+            .onEnded { value in
+                guard !flying else { return }
+                hapticZone = 0
+                let dx = value.translation.width
+                let dy = value.translation.height
+                // 甩动判定：快速轻甩（预测落点远超当前位置）也算数，不必拖满 90 点
+                let flickX = value.predictedEndTranslation.width - dx
+                let flickY = value.predictedEndTranslation.height - dy
+                if dx > 90 || (dx > 40 && flickX > 220) {
+                    flyOut(word, .known, to: CGSize(width: 780, height: dy * 1.3))
+                } else if dx < -90 || (dx < -40 && flickX < -220) {
+                    flyOut(word, .unknown, to: CGSize(width: -780, height: dy * 1.3))
+                } else if dy > 90 || (dy > 40 && flickY > 260) {
+                    flyOut(word, .fuzzy, to: CGSize(width: dx * 0.6, height: 880))
+                } else {
+                    // 没过线：低阻尼弹簧弹回，带过冲晃动，像松开橡皮筋
+                    Haptics.impact(.light)
+                    withAnimation(.spring(response: 0.46, dampingFraction: 0.52)) {
+                        dragOffset = .zero
+                        cardScale = 1
+                    }
                 }
             }
+    }
+
+    /// 卡片飞出动画：先滑出屏幕并淡出，再切下一张并带入场缩放
+    private func flyOut(_ word: Word, _ grade: Store.Grade, to target: CGSize) {
+        flying = true
+        // 判定成立：认识轻震、不认识中震、模糊轻震，手指能分辨结果
+        Haptics.impact(grade == .unknown ? .medium : .light)
+        // 弹簧飞出：带一点回弹感而不是匀速滑走
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.74)) {
+            dragOffset = target
+            cardScale = 1.02
+        }
+        withAnimation(.easeIn(duration: 0.3).delay(0.06)) {
+            cardOpacity = 0
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            advance(word, grade)
+            // 下一张从下方略小处弹入，低阻尼过冲一下再稳住
+            dragOffset = CGSize(width: 0, height: 42)
+            cardScale = 0.92
+            cardOpacity = 0
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.58)) {
+                dragOffset = .zero
+                cardScale = 1
+                cardOpacity = 1
+            }
+            flying = false
+            pronounceCurrent(delay: 0.18)
+        }
     }
 
     private var swipeHints: some View {
@@ -194,7 +324,6 @@ struct StudyView: View {
             Label("右滑 认识", systemImage: "arrow.right").foregroundStyle(.green)
         }
         .font(.footnote)
-        .padding(.top, 4)
     }
 
     private var doneView: some View {
@@ -206,7 +335,15 @@ struct StudyView: View {
             Button("再来一组") { restart() }
                 .buttonStyle(.borderedProminent)
         }
-        .padding(.top, 60)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func pronounceCurrent(delay: Double) {
+        guard store.autoPronounce, !spellingMode else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard store.autoPronounce, !spellingMode, let word = current else { return }
+            Speaker.shared.speakWord(word.w, spell: store.autoSpell)
+        }
     }
 
     private func advance(_ word: Word, _ grade: Store.Grade) {
@@ -215,7 +352,6 @@ struct StudyView: View {
         spellingInput = ""
         spellingResult = nil
         if grade == .unknown {
-            // 不认识的词隔 3 张卡再出现，组内反复强化；模糊的隔 8 张
             let insertAt = min(queue.count, index + 4)
             queue.insert(word, at: insertAt)
         } else if grade == .fuzzy {
@@ -225,11 +361,6 @@ struct StudyView: View {
         index += 1
         if index >= queue.count {
             finished = true
-        } else if store.autoPronounce, let next = current {
-            // 切到下一个词自动发音（可带逐字母拼读）；拼写模式下不读单词以免泄题，只在检查后读
-            if !spellingMode {
-                Speaker.shared.speakWord(next.w, spell: store.autoSpell)
-            }
         }
     }
 
@@ -240,9 +371,11 @@ struct StudyView: View {
         spellingInput = ""
         spellingResult = nil
         finished = queue.isEmpty
-        if let first = queue.first, !spellingMode, store.autoPronounce {
-            Speaker.shared.speakWord(first.w, spell: store.autoSpell)
-        }
+        dragOffset = .zero
+        cardOpacity = 1
+        cardScale = 1
+        flying = false
+        pronounceCurrent(delay: 0.4)
     }
 }
 

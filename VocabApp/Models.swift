@@ -292,19 +292,36 @@ final class Store: ObservableObject {
 final class Speaker {
     static let shared = Speaker()
     private let synth = AVSpeechSynthesizer()
+
+    /// 关键修复：不设置音频会话时，朗读会被手机静音开关吞掉（表现为“不自动发音”）。
+    /// 设为 playback 类别后，静音模式下也能出声，和视频/音乐 App 一致。
+    private func activateAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? session.setActive(true)
+    }
+
     func speak(_ text: String) {
-        synth.stopSpeaking(at: .immediate)
-        enqueue(text, rate: 0.45)
+        activateAudioSession()
+        // stop 后立刻 speak 偶尔会被系统吞掉，延迟一小拍再入队
+        if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            self?.enqueue(text, rate: 0.45)
+        }
     }
 
     /// 自动发音 + 自动拼读：先读单词，再逐字母拼读，最后再读一遍单词
     func speakWord(_ word: String, spell: Bool) {
-        synth.stopSpeaking(at: .immediate)
-        enqueue(word, rate: 0.45)
-        if spell {
-            let letters = word.filter { $0.isLetter }.map { String($0) }.joined(separator: ", ")
-            enqueue(letters, rate: 0.35)
-            enqueue(word, rate: 0.45)
+        activateAudioSession()
+        if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            guard let self else { return }
+            self.enqueue(word, rate: 0.45)
+            if spell {
+                let letters = word.filter { $0.isLetter }.map { String($0) }.joined(separator: ", ")
+                self.enqueue(letters, rate: 0.35)
+                self.enqueue(word, rate: 0.45)
+            }
         }
     }
 
